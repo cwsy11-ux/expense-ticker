@@ -3,7 +3,7 @@ import {
   matchPendingAdvance,
   parseStructuredTransaction,
   parseTransactionNotification,
-} from '../../src/utils/transactionParser';
+} from '../../src/utils/transactionParser.js';
 
 interface ServerlessReq {
   method?: string;
