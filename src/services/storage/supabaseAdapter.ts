@@ -65,10 +65,12 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     if (
       res.status === 404 ||
       bodyText.includes('PGRST205') ||
-      bodyText.includes('Could not find the table')
+      bodyText.includes('PGRST204') ||
+      bodyText.includes('Could not find the table') ||
+      bodyText.includes('Could not find the')
     ) {
       throw new SupabaseSchemaError(
-        `Supabase 資料表 (${tableName}) 尚未建立，請先於 Supabase SQL Editor 執行 schema.sql。`,
+        `Supabase 資料表或欄位 (${tableName}) 尚未更新，請於 Supabase SQL Editor 執行最新 schema.sql。`,
         'PGRST205'
       );
     }
@@ -117,6 +119,10 @@ export class SupabaseStorageAdapter implements StorageAdapter {
       note: String(r.note ?? ''),
       createdAt: String(r.created_at),
       source: (r.source as Expense['source']) ?? 'manual',
+      status:
+        r.status === 'pending_confirmation'
+          ? 'pending_confirmation'
+          : 'confirmed',
       linkedAdvanceId: r.linked_advance_id
         ? String(r.linked_advance_id)
         : undefined,
@@ -179,6 +185,7 @@ export class SupabaseStorageAdapter implements StorageAdapter {
         note: e.note,
         created_at: e.createdAt,
         source: e.source ?? 'manual',
+        status: e.status ?? 'confirmed',
         linked_advance_id: e.linkedAdvanceId ?? null,
       }));
 

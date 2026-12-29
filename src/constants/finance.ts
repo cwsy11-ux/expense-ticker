@@ -225,6 +225,11 @@ export const WEBHOOK_TEST_PRESETS = [
     text: 'HSBC HK: Your Visa Signature card ending 8821 was charged HKD 328.00 at DON DON DONKI Causeway Bay on 09/12.',
   },
   {
+    id: 'online-cc-pending',
+    label: '網上信用卡電郵（待確認 HKTVmall $295）',
+    text: 'Dear Customer, your HSBC Visa Card ending 8821 was used for an online transaction of HKD 295.00 at HKTVmall on 29/12.',
+  },
+  {
     id: 'octopus',
     label: '八達通扣款（港鐵 $14.5）',
     text: '八達通手機通知：已扣款 HK$14.50，商戶：港鐵 MTR，餘額 HK$215.50。',

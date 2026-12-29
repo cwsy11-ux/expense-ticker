@@ -47,7 +47,7 @@ function inferCategory(text: string): CategoryId {
     return 'travel';
   }
   if (
-    /cinema|mcl|emperor|broadway|戲院|電影|netflix|spotify|disney\+|steam|playstation|concert|ktv|唱k|桌球|保齡/.test(
+    /cinema|mcl|emperor|broadway|戲院|電影|netflix|spotify|disney\+|steam|playstation|concert|\bktv\b|唱k|桌球|保齡/.test(
       t
     )
   ) {
@@ -192,6 +192,20 @@ function extractNoteOrMerchant(
   return defaultLabelFor(paymentMethod);
 }
 
+function isOnlineCreditCardEmail(
+  text: string,
+  paymentMethod: PaymentMethodId
+): boolean {
+  if (paymentMethod !== 'credit_card') return false;
+  const t = text.toLowerCase();
+  if (/apple\s*pay|contactless|tap\s*to\s*pay|感應|拍卡/.test(t)) {
+    return false;
+  }
+  return /(?:online|e-commerce|ecommerce|internet|card-not-present|網上|網購|線上|電子商務|dear\s+(?:customer|cardmember|valued)|親愛的|閣下|hktvmall|amazon|taobao|淘寶|klook|agoda|booking\.com|netflix|spotify|app\s*store|apple\.com\/bill|steam)/i.test(
+    text
+  );
+}
+
 export function parseTransactionWithRegex(text: string): ParsedWebhookTransaction {
   const rawText = text.trim();
   const amountHkd = extractAmountHkd(rawText);
@@ -299,6 +313,21 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
   const merchantOrNote = extractNoteOrMerchant(rawText, paymentMethod);
   const category = inferCategory(`${rawText} ${merchantOrNote}`);
 
+  if (isOnlineCreditCardEmail(rawText, paymentMethod)) {
+    return {
+      kind: 'pending_expense',
+      amountHkd,
+      paymentMethod: 'credit_card',
+      category,
+      merchantOrNote,
+      personName: null,
+      confidence: 0.9,
+      parserUsed: 'regex',
+      rawText,
+      explanation: `識別為網上信用卡簽賬 HK$${amountHkd.toFixed(2)}（${merchantOrNote}），已列為「待確認」。`,
+    };
+  }
+
   return {
     kind: 'expense',
     amountHkd,
@@ -322,7 +351,7 @@ export async function parseTransactionWithGemini(
   const prompt = `You are a Hong Kong personal finance notification parser.
 Parse this notification text (could be PayMe email/notification, HK bank credit card SMS, or Octopus notification) into strict JSON:
 {
-  "kind": "expense" | "income_settlement" | "transfer_ignored" | "unknown",
+  "kind": "expense" | "pending_expense" | "income_settlement" | "transfer_ignored" | "unknown",
   "amountHkd": number | null,
   "paymentMethod": "cash" | "credit_card" | "octopus" | "payme",
   "category": "dining" | "transport" | "shopping" | "entertainment" | "coffee" | "travel",
@@ -333,7 +362,8 @@ Parse this notification text (could be PayMe email/notification, HK bank credit 
 Rules:
 - If this is a credit card / bank top-up to PayMe or Octopus (AAVS / 自動增值 / PayMe Top-up), kind MUST be "transfer_ignored" so it is not double-counted.
 - If someone paid/sent money TO the user via PayMe (e.g. "received ... from ...", "收到來自 ..."), kind MUST be "income_settlement" and personName is the sender's name.
-- If the user spent money (PayMe payment to merchant/friend, credit card charge, Octopus deduction), kind MUST be "expense".
+- If this is a non-Apple Pay online credit card transaction email (e.g. "online transaction", "網上簽賬", "Amazon", "HKTVmall", "Dear Customer..."), kind MUST be "pending_expense" so the user can manually confirm it.
+- If the user spent money via Apple Pay, PayMe payment to merchant/friend, or Octopus deduction, kind MUST be "expense".
 - merchantOrNote MUST be a concise merchant name, recipient name, or short note (2-20 characters, e.g. "Starbucks", "譚仔三哥", "Chan Tai Man"). NEVER copy full notification sentences into merchantOrNote.
 - explanation should be concise Traditional Chinese (Hong Kong).
 Notification text:

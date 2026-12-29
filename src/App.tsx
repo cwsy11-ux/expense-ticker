@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdvanceWidget } from './components/AdvanceWidget';
 import { type AppTab, BottomDock } from './components/BottomDock';
 import { ExpenseList } from './components/ExpenseList';
+import { PendingConfirmationsCard } from './components/PendingConfirmationsCard';
 import { PinLockScreen } from './components/PinLockScreen';
 import { type QuickAddPayload, QuickAddSheet } from './components/QuickAddSheet';
 import {
@@ -142,12 +143,22 @@ export function App() {
     }
   };
 
-  // Core Ticker Calculations (all in HKD)
+  const confirmedExpenses = useMemo(
+    () => expenses.filter((e) => e.status !== 'pending_confirmation'),
+    [expenses]
+  );
+
+  const pendingExpenses = useMemo(
+    () => expenses.filter((e) => e.status === 'pending_confirmation'),
+    [expenses]
+  );
+
+  // Core Ticker Calculations (all in HKD, excluding pending_confirmation items)
   const { todaySpendHkd, monthSpendHkd } = useMemo(() => {
     const now = new Date();
     let today = 0;
     let month = 0;
-    for (const exp of expenses) {
+    for (const exp of confirmedExpenses) {
       if (isSameLocalMonth(exp.createdAt, now)) {
         month += exp.amountHkd;
         if (isSameLocalDay(exp.createdAt, now)) {
@@ -159,7 +170,7 @@ export function App() {
       todaySpendHkd: Math.round(today * 100) / 100,
       monthSpendHkd: Math.round(month * 100) / 100,
     };
-  }, [expenses]);
+  }, [confirmedExpenses]);
 
   const handleQuickAddSubmit = (payload: QuickAddPayload) => {
     const nowIso = new Date().toISOString();
@@ -262,6 +273,17 @@ export function App() {
     persistExpenses(expenses.filter((e) => e.id !== id));
   };
 
+  const handleConfirmPendingExpense = (id: string) => {
+    const target = expenses.find((e) => e.id === id);
+    const next = expenses.map((e) =>
+      e.id === id ? { ...e, status: 'confirmed' as const } : e
+    );
+    persistExpenses(next);
+    if (target) {
+      showToast(`已確認計入支出：${target.note} ${formatHkd(target.amountHkd)}`);
+    }
+  };
+
   const handleApplyWebhookParsed = (
     parsed: ParsedWebhookTransaction
   ): WebhookExecutionResult => {
@@ -277,7 +299,28 @@ export function App() {
     if (parsed.kind === 'income_settlement') {
       const matched = matchPendingAdvance(advances, parsed);
       if (!matched) {
-        return { parsed, action: 'no_match' };
+        const nowIso = new Date().toISOString();
+        const reminder: Advance = {
+          id: makeId('adv'),
+          personName: parsed.personName || 'PayMe 付款人',
+          amountHkd: parsed.amountHkd,
+          reason:
+            parsed.merchantOrNote && parsed.merchantOrNote !== 'PayMe 消費'
+              ? `PayMe 收款待對帳 · ${parsed.merchantOrNote}`
+              : 'PayMe 收款（待確認）',
+          date: nowIso.slice(0, 10),
+          createdAt: nowIso,
+          status: 'pending',
+        };
+        persistAdvances([reminder, ...advances]);
+        showToast(
+          `收到 PayMe ${formatHkd(parsed.amountHkd)}，已新增至墊支待收款提醒`
+        );
+        return {
+          parsed,
+          action: 'advance_reminder_created',
+          matchedAdvance: reminder,
+        };
       }
 
       const nowIso = new Date().toISOString();
@@ -302,6 +345,28 @@ export function App() {
       };
     }
 
+    if (parsed.kind === 'pending_expense') {
+      const pendingExp: Expense = {
+        id: makeId('exp'),
+        amountHkd: parsed.amountHkd,
+        category: parsed.category,
+        paymentMethod: parsed.paymentMethod,
+        note: parsed.merchantOrNote,
+        createdAt: new Date().toISOString(),
+        source: 'webhook',
+        status: 'pending_confirmation',
+      };
+      persistExpenses([pendingExp, ...expenses]);
+      showToast(
+        `待確認簽賬：${pendingExp.note} ${formatHkd(pendingExp.amountHkd)}`
+      );
+      return {
+        parsed,
+        action: 'pending_expense_added',
+        createdExpense: pendingExp,
+      };
+    }
+
     const created: Expense = {
       id: makeId('exp'),
       amountHkd: parsed.amountHkd,
@@ -310,6 +375,7 @@ export function App() {
       note: parsed.merchantOrNote,
       createdAt: new Date().toISOString(),
       source: 'webhook',
+      status: 'confirmed',
     };
     persistExpenses([created, ...expenses]);
     showToast(`自動記帳：${created.note} ${formatHkd(created.amountHkd)}`);
@@ -474,6 +540,12 @@ export function App() {
                 }}
               />
 
+              <PendingConfirmationsCard
+                items={pendingExpenses}
+                onConfirm={handleConfirmPendingExpense}
+                onDismiss={handleDeleteExpense}
+              />
+
               <AdvanceWidget
                 advances={advances}
                 onAddAdvance={handleAddAdvance}
@@ -483,7 +555,7 @@ export function App() {
               />
 
               <ExpenseList
-                expenses={expenses}
+                expenses={confirmedExpenses}
                 onDeleteExpense={handleDeleteExpense}
                 limit={4}
                 onSeeAll={() => setActiveTab('history')}
@@ -491,7 +563,7 @@ export function App() {
             </>
           ) : activeTab === 'history' ? (
             <ExpenseList
-              expenses={expenses}
+              expenses={confirmedExpenses}
               onDeleteExpense={handleDeleteExpense}
               title="所有支出明細"
             />

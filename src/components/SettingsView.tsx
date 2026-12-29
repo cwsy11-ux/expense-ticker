@@ -38,7 +38,13 @@ import {
 
 export interface WebhookExecutionResult {
   parsed: ParsedWebhookTransaction;
-  action: 'expense_added' | 'advance_settled' | 'no_match' | 'ignored';
+  action:
+    | 'expense_added'
+    | 'pending_expense_added'
+    | 'advance_settled'
+    | 'advance_reminder_created'
+    | 'no_match'
+    | 'ignored';
   matchedAdvance?: Advance;
   createdExpense?: Expense;
 }
@@ -237,6 +243,23 @@ export function SettingsView({
                       {formatHkd(lastResult.matchedAdvance?.amountHkd ?? 0)})
                     </span>
                   </>
+                ) : lastResult.action === 'advance_reminder_created' ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-amber-400" />
+                    <span>
+                      已新增 PayMe 收款墊支提醒：
+                      {lastResult.matchedAdvance?.personName} (
+                      {formatHkd(lastResult.matchedAdvance?.amountHkd ?? 0)})
+                    </span>
+                  </>
+                ) : lastResult.action === 'pending_expense_added' ? (
+                  <>
+                    <Bot className="h-4 w-4 text-cyan-400" />
+                    <span>
+                      已加入「待確認」簽賬（未計入總支出）：
+                      {formatHkd(lastResult.createdExpense?.amountHkd ?? 0)}
+                    </span>
+                  </>
                 ) : lastResult.action === 'expense_added' ? (
                   <>
                     <Bot className="h-4 w-4 text-cyan-400" />
@@ -271,11 +294,13 @@ export function SettingsView({
                 <span className="text-slate-200">
                   {lastResult.parsed.kind === 'income_settlement'
                     ? 'PayMe 收款入帳'
-                    : lastResult.parsed.kind === 'transfer_ignored'
-                      ? '內部增值 / 轉帳（已略過）'
-                      : lastResult.parsed.kind === 'expense'
-                        ? '消費支出'
-                        : '未知'}
+                    : lastResult.parsed.kind === 'pending_expense'
+                      ? '網上信用卡（待確認）'
+                      : lastResult.parsed.kind === 'transfer_ignored'
+                        ? '內部增值 / 轉帳（已略過）'
+                        : lastResult.parsed.kind === 'expense'
+                          ? '消費支出'
+                          : '未知'}
                 </span>
               </div>
               <div>

@@ -21,6 +21,7 @@ export interface Expense {
   note: string;
   createdAt: string; // ISO string
   source?: 'manual' | 'webhook';
+  status?: 'confirmed' | 'pending_confirmation';
   linkedAdvanceId?: string;
 }
 
@@ -51,7 +52,12 @@ export interface AppDataState {
 }
 
 export interface ParsedWebhookTransaction {
-  kind: 'expense' | 'income_settlement' | 'transfer_ignored' | 'unknown';
+  kind:
+    | 'expense'
+    | 'pending_expense'
+    | 'income_settlement'
+    | 'transfer_ignored'
+    | 'unknown';
   amountHkd: number | null;
   paymentMethod: PaymentMethodId;
   category: CategoryId;

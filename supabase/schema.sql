@@ -12,8 +12,12 @@ create table if not exists public.expenses (
   note text not null default '',
   created_at timestamptz not null default now(),
   source text not null default 'manual',
+  status text not null default 'confirmed',
   linked_advance_id text
 );
+
+alter table public.expenses
+  add column if not exists status text not null default 'confirmed';
 
 create table if not exists public.advances (
   id text primary key,

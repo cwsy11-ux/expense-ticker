@@ -74,8 +74,10 @@ async function persistToSupabase(
 
   const nowIso = new Date().toISOString();
 
-  if (parsed.kind === 'expense') {
+  if (parsed.kind === 'expense' || parsed.kind === 'pending_expense') {
     const id = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const status =
+      parsed.kind === 'pending_expense' ? 'pending_confirmation' : 'confirmed';
     const row = {
       id,
       amount_hkd: parsed.amountHkd,
@@ -84,6 +86,7 @@ async function persistToSupabase(
       note: parsed.merchantOrNote,
       created_at: nowIso,
       source: 'webhook',
+      status,
     };
 
     const res = await fetch(`${url}/rest/v1/expenses`, {
@@ -105,7 +108,14 @@ async function persistToSupabase(
       };
     }
     console.log('[webhook/transaction] Supabase expense inserted:', row);
-    return { persisted: true, action: 'expense_added', detail: id };
+    return {
+      persisted: true,
+      action:
+        parsed.kind === 'pending_expense'
+          ? 'pending_expense_added'
+          : 'expense_added',
+      detail: id,
+    };
   }
 
   // income_settlement: find matching pending advance in Supabase
@@ -141,11 +151,46 @@ async function persistToSupabase(
 
   const matched = matchPendingAdvance(pendingAdvances, parsed);
   if (!matched) {
-    console.log('[webhook/transaction] No matching pending advance for settlement', {
-      amountHkd: parsed.amountHkd,
-      personName: parsed.personName,
+    // No matching existing advance: create a new pending advance entry as a reminder
+    const advId = `adv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newAdvRow = {
+      id: advId,
+      person_name: parsed.personName || 'PayMe 付款人',
+      amount_hkd: parsed.amountHkd,
+      reason:
+        parsed.merchantOrNote && parsed.merchantOrNote !== 'PayMe 消費'
+          ? `PayMe 收款待對帳 · ${parsed.merchantOrNote}`
+          : 'PayMe 收款（待確認）',
+      date: nowIso.slice(0, 10),
+      created_at: nowIso,
+      status: 'pending',
+    };
+
+    const advInsertRes = await fetch(`${url}/rest/v1/advances`, {
+      method: 'POST',
+      headers: makeSupabaseHeaders(key, 'return=minimal'),
+      body: JSON.stringify([newAdvRow]),
     });
-    return { persisted: false, action: 'no_matching_advance' };
+
+    if (!advInsertRes.ok) {
+      const errText = await advInsertRes.text().catch(() => '');
+      console.error('[webhook/transaction] Supabase advance reminder insert failed:', {
+        status: advInsertRes.status,
+        errText,
+      });
+      return {
+        persisted: false,
+        action: 'supabase_error',
+        detail: `HTTP ${advInsertRes.status}: ${errText}`,
+      };
+    }
+
+    console.log('[webhook/transaction] Created PayMe advance reminder:', newAdvRow);
+    return {
+      persisted: true,
+      action: 'advance_reminder_created',
+      detail: `${newAdvRow.person_name} (${newAdvRow.amount_hkd})`,
+    };
   }
 
   const patchRes = await fetch(
