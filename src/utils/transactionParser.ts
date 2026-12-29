@@ -108,21 +108,88 @@ function isTopUpOrTransfer(text: string): boolean {
   return isPayMeTopUp || isOctopusTopUp;
 }
 
-function extractNoteOrMerchant(text: string): string {
-  const noteMatch =
-    text.match(/(?:Note|Reference|Memo|Remarks?|備註|事由)\s*[:：]\s*([^.\n。]+)/i) ??
-    text.match(/(?:商戶|Merchant)\s*[:：]\s*([^,\n。]+)/i) ??
+function cleanConciseLabel(raw: string, maxLen = 28): string {
+  const cleaned = raw
+    .replace(/\s+/g, ' ')
+    .replace(/^[:：\s-]+|[\s.,，。!?]+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function defaultLabelFor(paymentMethod: PaymentMethodId): string {
+  switch (paymentMethod) {
+    case 'payme':
+      return 'PayMe 消費';
+    case 'octopus':
+      return '八達通消費';
+    case 'cash':
+      return '現金消費';
+    case 'credit_card':
+    default:
+      return '信用卡簽賬';
+  }
+}
+
+function extractNoteOrMerchant(
+  text: string,
+  paymentMethod: PaymentMethodId = 'credit_card'
+): string {
+  const stopLookahead = String.raw`(?=\s+(?:via|on|for|at|to|from|in|HK\$|HKD|\$|簽賬|簽帳|付款|交易|餘額)\b|\s*[.,，。!?\n\r(（]|$)`;
+
+  // 1. Explicit recipient in PayMe / transfer notifications
+  const recipientMatch =
     text.match(
-      /(?:you(?:'ve|\s+have)?\s+paid|you(?:'ve|\s+have)?\s+sent|已付款給|已支付給|已轉賬給|轉賬給)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._-]{2,40}?)(?:\s+(?:HK\$|HKD|\$|via|for|on|\.|,|。|$))/i
+      new RegExp(
+        String.raw`(?:you(?:'ve|\s+have)?\s+(?:paid|sent)|payment\s+to)\s+(?:(?:HK\$|HKD|\$)[\d,.]+\s+to\s+)?([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{2,36}?)${stopLookahead}`,
+        'i'
+      )
     ) ??
     text.match(
-      /(?:at|to|於|給)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._-]{2,40}?)(?:\s+(?:via|on|for|簽賬|簽帳|付款|\.|,|。|$))/i
+      new RegExp(
+        String.raw`(?:paid|sent)\s+(?:HK\$|HKD|\$)[\d,.]+\s+to\s+([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{2,36}?)${stopLookahead}`,
+        'i'
+      )
+    ) ??
+    text.match(
+      new RegExp(
+        String.raw`(?:付款|支付|轉賬|轉帳)\s*(?:HK\$|HKD|\$)?[\d,.]*\s*給\s*([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{1,30}?)${stopLookahead}`,
+        'i'
+      )
     );
 
-  if (noteMatch?.[1]) {
-    return noteMatch[1].trim();
+  // 2. Explicit merchant in card / Octopus alerts
+  const merchantMatch =
+    text.match(
+      new RegExp(
+        String.raw`(?:商戶|Merchant)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{2,36}?)${stopLookahead}`,
+        'i'
+      )
+    ) ??
+    text.match(
+      new RegExp(
+        String.raw`(?:at|於)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{2,36}?)${stopLookahead}`,
+        'i'
+      )
+    );
+
+  // 3. Explicit note / reference / memo
+  const noteMatch = text.match(
+    /(?:Note|Reference|Memo|Remarks?|備註|事由)\s*[:：]\s*([^\n\r.。]{1,36})/i
+  );
+
+  const primary = cleanConciseLabel(
+    merchantMatch?.[1] ?? recipientMatch?.[1] ?? ''
+  );
+  const note = cleanConciseLabel(noteMatch?.[1] ?? '');
+
+  if (primary && note && primary.toLowerCase() !== note.toLowerCase()) {
+    return cleanConciseLabel(`${primary} · ${note}`, 34);
   }
-  return text.trim().slice(0, 48);
+  if (primary) return primary;
+  if (note) return note;
+
+  return defaultLabelFor(paymentMethod);
 }
 
 export function parseTransactionWithRegex(text: string): ParsedWebhookTransaction {
@@ -146,12 +213,13 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
 
   // Ignore PayMe / Octopus credit-card top-ups to prevent double counting
   if (isTopUpOrTransfer(rawText)) {
+    const pm = inferPaymentMethod(rawText);
     return {
       kind: 'transfer_ignored',
       amountHkd,
-      paymentMethod: inferPaymentMethod(rawText),
+      paymentMethod: pm,
       category: 'dining',
-      merchantOrNote: extractNoteOrMerchant(rawText),
+      merchantOrNote: extractNoteOrMerchant(rawText, pm),
       personName: null,
       confidence: 0.95,
       parserUsed: 'regex',
@@ -209,7 +277,7 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
       personName = matchedName.replace(/^PayMe\s*/i, '').trim();
     }
 
-    const note = extractNoteOrMerchant(rawText);
+    const note = extractNoteOrMerchant(rawText, 'payme');
     return {
       kind: 'income_settlement',
       amountHkd,
@@ -228,7 +296,7 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
 
   // Outgoing PayMe or Card / Octopus expense
   const paymentMethod = isOutgoingPayMe ? 'payme' : inferPaymentMethod(rawText);
-  const merchantOrNote = extractNoteOrMerchant(rawText);
+  const merchantOrNote = extractNoteOrMerchant(rawText, paymentMethod);
   const category = inferCategory(`${rawText} ${merchantOrNote}`);
 
   return {
@@ -266,6 +334,7 @@ Rules:
 - If this is a credit card / bank top-up to PayMe or Octopus (AAVS / 自動增值 / PayMe Top-up), kind MUST be "transfer_ignored" so it is not double-counted.
 - If someone paid/sent money TO the user via PayMe (e.g. "received ... from ...", "收到來自 ..."), kind MUST be "income_settlement" and personName is the sender's name.
 - If the user spent money (PayMe payment to merchant/friend, credit card charge, Octopus deduction), kind MUST be "expense".
+- merchantOrNote MUST be a concise merchant name, recipient name, or short note (2-20 characters, e.g. "Starbucks", "譚仔三哥", "Chan Tai Man"). NEVER copy full notification sentences into merchantOrNote.
 - explanation should be concise Traditional Chinese (Hong Kong).
 Notification text:
 """

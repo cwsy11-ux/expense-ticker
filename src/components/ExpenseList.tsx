@@ -1,4 +1,5 @@
 import { Bot, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import {
   getCategoryMeta,
   getCurrencyMeta,
@@ -23,6 +24,8 @@ export function ExpenseList({
   limit,
   onSeeAll,
 }: ExpenseListProps) {
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
   const sorted = [...expenses].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
@@ -57,69 +60,105 @@ export function ExpenseList({
             const fxMeta = expense.originalCurrency
               ? getCurrencyMeta(expense.originalCurrency)
               : null;
+            const isExpanded = expandedId === expense.id;
+            const displayNote = expense.note || cat.label;
 
             return (
               <div
                 key={expense.id}
-                className="group flex items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#101520] px-3.5 py-3 transition hover:border-white/[0.12]"
+                onClick={() =>
+                  setExpandedId((prev) =>
+                    prev === expense.id ? null : expense.id
+                  )
+                }
+                className="group cursor-pointer rounded-2xl border border-white/[0.06] bg-[#101520] px-3.5 py-3 transition hover:border-white/[0.12]"
               >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border ${cat.bgClass} ${cat.accentClass}`}
-                  >
-                    <CategoryIcon category={expense.category} className="h-4.5 w-4.5" />
-                  </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <div
+                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border ${cat.bgClass} ${cat.accentClass}`}
+                    >
+                      <CategoryIcon
+                        category={expense.category}
+                        className="h-4.5 w-4.5"
+                      />
+                    </div>
 
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-semibold text-slate-100">
-                        {expense.note || cat.label}
-                      </span>
-                      {expense.source === 'webhook' && (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="break-words text-sm font-semibold leading-snug text-slate-100">
+                          {displayNote}
+                        </span>
+                        {expense.source === 'webhook' && (
+                          <span
+                            title="由通知 Webhook 自動記帳"
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300"
+                          >
+                            <Bot className="h-2.5 w-2.5" />
+                            自動
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                         <span
-                          title="由通知 Webhook 自動記帳"
-                          className="inline-flex items-center gap-0.5 rounded-md bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300"
+                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${pay.badgeClass}`}
                         >
-                          <Bot className="h-2.5 w-2.5" />
-                          自動
+                          {pay.label}
                         </span>
-                      )}
+                        <span>{cat.label}</span>
+                        <span>·</span>
+                        <span>{formatTimeAgoOrDate(expense.createdAt)}</span>
+                        {fxMeta && expense.originalAmount != null && (
+                          <span className="rounded-md border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 tabular-nums">
+                            {fxMeta.symbol}
+                            {expense.originalAmount.toLocaleString()} {fxMeta.code}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                  </div>
 
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                      <span
-                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${pay.badgeClass}`}
-                      >
-                        {pay.label}
+                  <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                    <div className="text-right">
+                      <div className="tabular-nums text-sm font-bold text-slate-100">
+                        -{formatHkd(expense.amountHkd)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteExpense(expense.id);
+                      }}
+                      aria-label="刪除支出"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition hover:bg-rose-500/10 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="mt-2.5 space-y-1 border-t border-white/[0.06] pt-2 text-[11px] text-slate-400">
+                    <div className="break-words text-slate-300">
+                      完整備註：{displayNote}
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-slate-500">
+                      <span>
+                        時間：{new Date(expense.createdAt).toLocaleString('zh-HK')}
                       </span>
-                      <span>{cat.label}</span>
-                      <span>·</span>
-                      <span>{formatTimeAgoOrDate(expense.createdAt)}</span>
-                      {fxMeta && expense.originalAmount != null && (
-                        <span className="rounded-md border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 tabular-nums">
-                          {fxMeta.symbol}
-                          {expense.originalAmount.toLocaleString()} {fxMeta.code}
+                      <span>
+                        來源：{expense.source === 'webhook' ? '自動化通知' : '手動記帳'}
+                      </span>
+                      {fxMeta && expense.fxRateToHkd != null && (
+                        <span>
+                          匯率：1 {fxMeta.code} ≈ {expense.fxRateToHkd.toFixed(4)} HKD
                         </span>
                       )}
                     </div>
                   </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <div className="text-right">
-                    <div className="tabular-nums text-sm font-bold text-slate-100">
-                      -{formatHkd(expense.amountHkd)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteExpense(expense.id)}
-                    aria-label="刪除支出"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition hover:bg-rose-500/10 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                )}
               </div>
             );
           })}
