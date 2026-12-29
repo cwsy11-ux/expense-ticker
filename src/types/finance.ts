@@ -51,7 +51,7 @@ export interface AppDataState {
 }
 
 export interface ParsedWebhookTransaction {
-  kind: 'expense' | 'income_settlement' | 'unknown';
+  kind: 'expense' | 'income_settlement' | 'transfer_ignored' | 'unknown';
   amountHkd: number | null;
   paymentMethod: PaymentMethodId;
   category: CategoryId;

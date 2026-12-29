@@ -265,6 +265,11 @@ export function App() {
   const handleApplyWebhookParsed = (
     parsed: ParsedWebhookTransaction
   ): WebhookExecutionResult => {
+    if (parsed.kind === 'transfer_ignored') {
+      showToast('已略過內部增值／轉帳，不計入支出');
+      return { parsed, action: 'ignored' };
+    }
+
     if (parsed.kind === 'unknown' || parsed.amountHkd === null) {
       return { parsed, action: 'ignored' };
     }

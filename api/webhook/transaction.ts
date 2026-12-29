@@ -1,4 +1,4 @@
-import type { Advance, ParsedWebhookTransaction } from '../../src/types/finance';
+import type { Advance, ParsedWebhookTransaction } from '../../src/types/finance.js';
 import {
   matchPendingAdvance,
   parseStructuredTransaction,
@@ -38,15 +38,37 @@ function makeSupabaseHeaders(anonKey: string, prefer?: string): Record<string, s
   return headers;
 }
 
+function pickField(
+  obj: Record<string, unknown>,
+  keys: string[]
+): unknown {
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
+      return obj[key];
+    }
+  }
+  return undefined;
+}
+
 async function persistToSupabase(
   parsed: ParsedWebhookTransaction
 ): Promise<{ persisted: boolean; action: string; detail?: string }> {
+  if (parsed.kind === 'transfer_ignored') {
+    return { persisted: false, action: 'transfer_ignored' };
+  }
+
   const url = (getEnv('SUPABASE_URL') || getEnv('VITE_SUPABASE_URL'))?.replace(
     /\/+$/,
     ''
   );
   const key = getEnv('SUPABASE_ANON_KEY') || getEnv('VITE_SUPABASE_ANON_KEY');
   if (!url || !key || parsed.kind === 'unknown' || parsed.amountHkd === null) {
+    console.log('[webhook/transaction] Skipping Supabase write', {
+      hasUrl: Boolean(url),
+      hasKey: Boolean(key),
+      kind: parsed.kind,
+      amountHkd: parsed.amountHkd,
+    });
     return { persisted: false, action: 'parsed_only' };
   }
 
@@ -54,28 +76,35 @@ async function persistToSupabase(
 
   if (parsed.kind === 'expense') {
     const id = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const row = {
+      id,
+      amount_hkd: parsed.amountHkd,
+      category: parsed.category,
+      payment_method: parsed.paymentMethod,
+      note: parsed.merchantOrNote,
+      created_at: nowIso,
+      source: 'webhook',
+    };
+
     const res = await fetch(`${url}/rest/v1/expenses`, {
       method: 'POST',
       headers: makeSupabaseHeaders(key, 'return=minimal'),
-      body: JSON.stringify([
-        {
-          id,
-          amount_hkd: parsed.amountHkd,
-          category: parsed.category,
-          payment_method: parsed.paymentMethod,
-          note: parsed.merchantOrNote,
-          created_at: nowIso,
-          source: 'webhook',
-        },
-      ]),
+      body: JSON.stringify([row]),
     });
     if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error('[webhook/transaction] Supabase expense insert failed:', {
+        status: res.status,
+        errText,
+        row,
+      });
       return {
         persisted: false,
         action: 'supabase_error',
-        detail: `HTTP ${res.status}`,
+        detail: `HTTP ${res.status}: ${errText}`,
       };
     }
+    console.log('[webhook/transaction] Supabase expense inserted:', row);
     return { persisted: true, action: 'expense_added', detail: id };
   }
 
@@ -87,10 +116,15 @@ async function persistToSupabase(
     }
   );
   if (!advRes.ok) {
+    const errText = await advRes.text().catch(() => '');
+    console.error('[webhook/transaction] Supabase advances query failed:', {
+      status: advRes.status,
+      errText,
+    });
     return {
       persisted: false,
       action: 'supabase_error',
-      detail: `HTTP ${advRes.status}`,
+      detail: `HTTP ${advRes.status}: ${errText}`,
     };
   }
 
@@ -107,6 +141,10 @@ async function persistToSupabase(
 
   const matched = matchPendingAdvance(pendingAdvances, parsed);
   if (!matched) {
+    console.log('[webhook/transaction] No matching pending advance for settlement', {
+      amountHkd: parsed.amountHkd,
+      personName: parsed.personName,
+    });
     return { persisted: false, action: 'no_matching_advance' };
   }
 
@@ -124,12 +162,24 @@ async function persistToSupabase(
   );
 
   if (!patchRes.ok) {
+    const errText = await patchRes.text().catch(() => '');
+    console.error('[webhook/transaction] Supabase advance settle failed:', {
+      status: patchRes.status,
+      errText,
+      advanceId: matched.id,
+    });
     return {
       persisted: false,
       action: 'supabase_error',
-      detail: `HTTP ${patchRes.status}`,
+      detail: `HTTP ${patchRes.status}: ${errText}`,
     };
   }
+
+  console.log('[webhook/transaction] Supabase advance settled:', {
+    id: matched.id,
+    personName: matched.personName,
+    amountHkd: matched.amountHkd,
+  });
 
   return {
     persisted: true,
@@ -146,7 +196,7 @@ async function persistToSupabase(
  * 1) Plain notification / email text (Gmail PayMe, bank alerts):
  *    { "text": "PayMe: You received HK$240.00 from Wing Chan..." }
  *
- * 2) Structured transaction data (iPhone Shortcuts / Apple Pay automation):
+ * 2) Structured transaction data (iPhone Shortcuts / Apple Pay / Octopus automation):
  *    { "amount": 120, "merchant": "商戶名稱", "payment_method": "信用卡或八達通" }
  */
 export default async function handler(
@@ -176,6 +226,15 @@ export default async function handler(
   }
 
   try {
+    console.log('[webhook/transaction] Incoming request:', {
+      contentType: req.headers?.['content-type'],
+      bodyType: typeof req.body,
+      rawBody:
+        typeof req.body === 'string'
+          ? req.body.slice(0, 500)
+          : req.body,
+    });
+
     let bodyObj: Record<string, unknown> | null = null;
     let rawTextFallback = '';
 
@@ -206,29 +265,48 @@ export default async function handler(
     const dryRun = Boolean(bodyObj?.dryRun);
     let parsed: ParsedWebhookTransaction;
 
+    const structuredAmount = bodyObj
+      ? pickField(bodyObj, ['amount', 'Amount', '金額'])
+      : undefined;
+
     // Format 2: Structured payload { amount, merchant, payment_method }
-    if (
-      bodyObj &&
-      bodyObj.amount !== undefined &&
-      bodyObj.amount !== null &&
-      bodyObj.amount !== ''
-    ) {
+    if (bodyObj && structuredAmount !== undefined) {
+      const structuredMerchant = pickField(bodyObj, [
+        'merchant',
+        'Merchant',
+        'name',
+        'Name',
+        '商戶',
+        'note',
+        'Note',
+      ]);
+      const structuredPayment = pickField(bodyObj, [
+        'payment_method',
+        'paymentMethod',
+        'payment',
+        'card',
+        'Card',
+        '卡',
+        '支付方式',
+      ]);
+      const structuredCategory = pickField(bodyObj, ['category', 'Category']);
+
       parsed = parseStructuredTransaction({
-        amount: bodyObj.amount as number | string,
+        amount: structuredAmount as number | string,
         merchant:
-          typeof bodyObj.merchant === 'string'
-            ? bodyObj.merchant
-            : typeof bodyObj.note === 'string'
-              ? bodyObj.note
-              : undefined,
+          structuredMerchant !== undefined ? String(structuredMerchant) : undefined,
         payment_method:
-          typeof bodyObj.payment_method === 'string'
-            ? bodyObj.payment_method
-            : typeof bodyObj.paymentMethod === 'string'
-              ? bodyObj.paymentMethod
-              : undefined,
+          structuredPayment !== undefined ? String(structuredPayment) : undefined,
         category:
-          typeof bodyObj.category === 'string' ? bodyObj.category : undefined,
+          structuredCategory !== undefined ? String(structuredCategory) : undefined,
+      });
+
+      console.log('[webhook/transaction] Parsed structured payload:', {
+        kind: parsed.kind,
+        amountHkd: parsed.amountHkd,
+        paymentMethod: parsed.paymentMethod,
+        category: parsed.category,
+        merchantOrNote: parsed.merchantOrNote,
       });
 
       if (parsed.kind === 'unknown') {
@@ -254,6 +332,7 @@ export default async function handler(
           : undefined;
 
       if (!text.trim()) {
+        console.warn('[webhook/transaction] Empty payload received');
         res.statusCode = 400;
         res.end(
           JSON.stringify({
@@ -268,6 +347,16 @@ export default async function handler(
       const geminiApiKey =
         getEnv('GEMINI_API_KEY') || clientGeminiKey || undefined;
       parsed = await parseTransactionNotification(text, geminiApiKey);
+
+      console.log('[webhook/transaction] Parsed text payload:', {
+        kind: parsed.kind,
+        amountHkd: parsed.amountHkd,
+        paymentMethod: parsed.paymentMethod,
+        category: parsed.category,
+        merchantOrNote: parsed.merchantOrNote,
+        personName: parsed.personName,
+        parserUsed: parsed.parserUsed,
+      });
     }
 
     const storageResult = dryRun
@@ -284,6 +373,7 @@ export default async function handler(
       })
     );
   } catch (err) {
+    console.error('[webhook/transaction] Unhandled error:', err);
     res.statusCode = 500;
     res.end(
       JSON.stringify({

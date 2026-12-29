@@ -249,6 +249,10 @@ export function SettingsView({
                   <span className="text-amber-300">
                     識別為 PayMe 收款，但待收款清單未找到相符項目
                   </span>
+                ) : lastResult.parsed.kind === 'transfer_ignored' ? (
+                  <span className="text-amber-300">
+                    {lastResult.parsed.explanation}
+                  </span>
                 ) : (
                   <span className="text-rose-300">
                     未能識別交易：{lastResult.parsed.explanation}
@@ -267,9 +271,11 @@ export function SettingsView({
                 <span className="text-slate-200">
                   {lastResult.parsed.kind === 'income_settlement'
                     ? 'PayMe 收款入帳'
-                    : lastResult.parsed.kind === 'expense'
-                      ? '消費支出'
-                      : '未知'}
+                    : lastResult.parsed.kind === 'transfer_ignored'
+                      ? '內部增值 / 轉帳（已略過）'
+                      : lastResult.parsed.kind === 'expense'
+                        ? '消費支出'
+                        : '未知'}
                 </span>
               </div>
               <div>

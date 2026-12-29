@@ -10,8 +10,11 @@ function round2(n: number): number {
 }
 
 function extractAmountHkd(text: string): number | null {
-  // Prioritize explicit HK$ / HKD amounts, avoid balance amounts like "餘額 HK$215.50"
-  const cleaned = text.replace(/(?:餘額|balance|available|avail\.?)\s*[:：]?\s*(?:HK\$|HKD|\$)\s*[\d,]+(?:\.\d{1,2})?/gi, '');
+  // Strip remaining/current balance segments so we don't accidentally extract the balance
+  const cleaned = text.replace(
+    /(?:餘額|結餘|可用餘額|balance|available|avail\.?|remaining)\s*(?:is\s+now|為|[:：])?\s*(?:HK\$|HKD|\$)?\s*[\d,]+(?:\.\d{1,2})?/gi,
+    ''
+  );
   const match =
     cleaned.match(/(?:HK\$|HKD)\s*([\d,]+(?:\.\d{1,2})?)/i) ??
     cleaned.match(/\$\s*([\d,]+(?:\.\d{1,2})?)/);
@@ -30,7 +33,7 @@ function inferCategory(text: string): CategoryId {
     return 'coffee';
   }
   if (
-    /mtr|港鐵|巴士|kmb|九巴|城巴|citybus|uber|taxi|的士|小巴|電車|渡輪|star ferry|機場快線|octopus.*transport|tunnel/.test(
+    /mtr|港鐵|巴士|kmb|九巴|城巴|citybus|uber|taxi|的士|小巴|電車|渡輪|star ferry|機場快線|octopus|八達通|tunnel/.test(
       t
     )
   ) {
@@ -69,24 +72,52 @@ function inferCategory(text: string): CategoryId {
 
 function inferPaymentMethod(text: string): PaymentMethodId {
   const t = text.toLowerCase();
-  if (/payme/.test(t)) return 'payme';
+
+  // Check Octopus first (e.g., "Apple Pay Octopus", "八達通")
   if (/octopus|八達通/.test(t)) return 'octopus';
-  if (
-    /visa|mastercard|amex|american express|credit card|信用卡|簽賬|簽帳|hsbc|hang seng|恒生|citi|花旗|dbs|星展|mox|za bank|scb|渣打|中銀|boc|aeon/.test(
+
+  // Check explicit credit card / bank card signals BEFORE PayMe
+  // so bank Visa/Mastercard alerts with a PayMe promo footer aren't mislabeled as PayMe
+  const hasCardSignal =
+    /visa|mastercard|amex|american express|unionpay|銀聯|credit card|debit card|apple pay|信用卡|簽賬|簽帳|hsbc|hang seng|恒生|citi|花旗|dbs|星展|mox|za bank|scb|渣打|中銀|boc|aeon/.test(
       t
-    )
-  ) {
-    return 'credit_card';
-  }
+    );
+  const isExplicitPayMeTx =
+    /\bpayme\b/.test(t) &&
+    /(?:via payme|from payme|payme from|透過\s*payme|payme\s*(?:付款|收款|轉賬|轉帳))/i.test(
+      t
+    );
+
+  if (isExplicitPayMeTx) return 'payme';
+  if (hasCardSignal) return 'credit_card';
+  if (/\bpayme\b/.test(t)) return 'payme';
   if (/cash|現金/.test(t)) return 'cash';
   return 'credit_card';
+}
+
+function isTopUpOrTransfer(text: string): boolean {
+  const t = text.toLowerCase();
+  const isPayMeTopUp =
+    /payme/.test(t) &&
+    /(?:top(?:ped)?[\s-]*up|topup|add(?:ed)?\s+(?:money|funds|hk\$|hkd)|增值|充值|入錢|fps\s*top|transfer(?:red)?\s+to\s+(?:your\s+)?payme)/i.test(
+      t
+    );
+  const isOctopusTopUp =
+    /(?:octopus|八達通)/.test(t) &&
+    /(?:top(?:ped)?[\s-]*up|topup|aavs|auto[\s-]*add|自動增值|增值)/i.test(t);
+  return isPayMeTopUp || isOctopusTopUp;
 }
 
 function extractNoteOrMerchant(text: string): string {
   const noteMatch =
     text.match(/(?:Note|Reference|Memo|Remarks?|備註|事由)\s*[:：]\s*([^.\n。]+)/i) ??
     text.match(/(?:商戶|Merchant)\s*[:：]\s*([^,\n。]+)/i) ??
-    text.match(/(?:at|to|於|給)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._-]{2,40}?)(?:\s+(?:via|on|for|簽賬|簽帳|付款|\.|,|。|$))/i);
+    text.match(
+      /(?:you(?:'ve|\s+have)?\s+paid|you(?:'ve|\s+have)?\s+sent|已付款給|已支付給|已轉賬給|轉賬給)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._-]{2,40}?)(?:\s+(?:HK\$|HKD|\$|via|for|on|\.|,|。|$))/i
+    ) ??
+    text.match(
+      /(?:at|to|於|給)\s+([A-Za-z0-9\u4e00-\u9fff\s&'._-]{2,40}?)(?:\s+(?:via|on|for|簽賬|簽帳|付款|\.|,|。|$))/i
+    );
 
   if (noteMatch?.[1]) {
     return noteMatch[1].trim();
@@ -98,7 +129,38 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
   const rawText = text.trim();
   const amountHkd = extractAmountHkd(rawText);
 
-  if (!rawText || amountHkd === null) {
+  if (!rawText) {
+    return {
+      kind: 'unknown',
+      amountHkd: null,
+      paymentMethod: 'credit_card',
+      category: 'dining',
+      merchantOrNote: '',
+      personName: null,
+      confidence: 0,
+      parserUsed: 'regex',
+      rawText,
+      explanation: '通知內容為空。',
+    };
+  }
+
+  // Ignore PayMe / Octopus credit-card top-ups to prevent double counting
+  if (isTopUpOrTransfer(rawText)) {
+    return {
+      kind: 'transfer_ignored',
+      amountHkd,
+      paymentMethod: inferPaymentMethod(rawText),
+      category: 'dining',
+      merchantOrNote: extractNoteOrMerchant(rawText),
+      personName: null,
+      confidence: 0.95,
+      parserUsed: 'regex',
+      rawText,
+      explanation: '偵測為錢包增值／內部轉帳（如信用卡增值 PayMe 或八達通自動增值），已略過不計入支出。',
+    };
+  }
+
+  if (amountHkd === null) {
     return {
       kind: 'unknown',
       amountHkd: null,
@@ -114,15 +176,21 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
   }
 
   const lower = rawText.toLowerCase();
-  const isPayMe = /payme/.test(lower);
+  const isPayMe = /\bpayme\b/.test(lower);
+
+  const isOutgoingPayMe =
+    isPayMe &&
+    /(?:you(?:'ve|\s+have)?\s+(?:paid|sent)|payment\s+(?:of|to)|you\s+transferred|已透過\s*payme\s*(?:支付|付款|轉賬)|你已(?:支付|付款|轉賬|轉帳)|已付款給|已支付給|轉賬給)/i.test(
+      rawText
+    );
 
   // Check PayMe incoming receipt (入帳 / 抵銷墊支)
   const isIncoming =
     isPayMe &&
-    /(?:received|paid you|sent you|incoming|收到|入帳|轉入|向你付款|已過數給你)/i.test(
+    !isOutgoingPayMe &&
+    /(?:you(?:'ve|\s+have)?\s+received|paid you|sent you|received\s+(?:HK\$|HKD|\$)|收到來自|已過數給你|向你付款|轉入你的\s*PayMe)/i.test(
       rawText
-    ) &&
-    !/(?:you paid|you sent|已支付|已付款給|轉賬給)/i.test(rawText);
+    );
 
   if (isIncoming) {
     let personName: string | null = null;
@@ -158,8 +226,8 @@ export function parseTransactionWithRegex(text: string): ParsedWebhookTransactio
     };
   }
 
-  // Otherwise treat as expense
-  const paymentMethod = inferPaymentMethod(rawText);
+  // Outgoing PayMe or Card / Octopus expense
+  const paymentMethod = isOutgoingPayMe ? 'payme' : inferPaymentMethod(rawText);
   const merchantOrNote = extractNoteOrMerchant(rawText);
   const category = inferCategory(`${rawText} ${merchantOrNote}`);
 
@@ -186,7 +254,7 @@ export async function parseTransactionWithGemini(
   const prompt = `You are a Hong Kong personal finance notification parser.
 Parse this notification text (could be PayMe email/notification, HK bank credit card SMS, or Octopus notification) into strict JSON:
 {
-  "kind": "expense" | "income_settlement" | "unknown",
+  "kind": "expense" | "income_settlement" | "transfer_ignored" | "unknown",
   "amountHkd": number | null,
   "paymentMethod": "cash" | "credit_card" | "octopus" | "payme",
   "category": "dining" | "transport" | "shopping" | "entertainment" | "coffee" | "travel",
@@ -195,8 +263,9 @@ Parse this notification text (could be PayMe email/notification, HK bank credit 
   "explanation": string
 }
 Rules:
+- If this is a credit card / bank top-up to PayMe or Octopus (AAVS / 自動增值 / PayMe Top-up), kind MUST be "transfer_ignored" so it is not double-counted.
 - If someone paid/sent money TO the user via PayMe (e.g. "received ... from ...", "收到來自 ..."), kind MUST be "income_settlement" and personName is the sender's name.
-- If the user spent money (PayMe paid, credit card charge, Octopus deduction), kind MUST be "expense".
+- If the user spent money (PayMe payment to merchant/friend, credit card charge, Octopus deduction), kind MUST be "expense".
 - explanation should be concise Traditional Chinese (Hong Kong).
 Notification text:
 """
@@ -231,11 +300,14 @@ ${text}
     if (!rawJson) return null;
 
     const parsed = JSON.parse(rawJson) as Partial<ParsedWebhookTransaction>;
-    if (!parsed.kind || typeof parsed.amountHkd !== 'number') return null;
+    if (!parsed.kind) return null;
+    if (parsed.kind !== 'transfer_ignored' && typeof parsed.amountHkd !== 'number') {
+      return null;
+    }
 
     return {
       kind: parsed.kind,
-      amountHkd: round2(parsed.amountHkd),
+      amountHkd: typeof parsed.amountHkd === 'number' ? round2(parsed.amountHkd) : null,
       paymentMethod: parsed.paymentMethod ?? inferPaymentMethod(text),
       category: parsed.category ?? inferCategory(text),
       merchantOrNote: parsed.merchantOrNote || extractNoteOrMerchant(text),
@@ -245,7 +317,7 @@ ${text}
       rawText: text,
       explanation:
         parsed.explanation ||
-        `Gemini 解析為 ${parsed.kind === 'income_settlement' ? 'PayMe 收款' : '支出'} HK$${parsed.amountHkd}`,
+        `Gemini 解析為 ${parsed.kind === 'income_settlement' ? 'PayMe 收款' : '支出'} HK$${parsed.amountHkd ?? ''}`,
     };
   } catch {
     return null;
@@ -272,14 +344,26 @@ const VALID_CATEGORIES: CategoryId[] = [
 
 function parseNumericAmount(val: number | string): number | null {
   if (typeof val === 'number') {
-    return Number.isFinite(val) && val > 0 ? round2(val) : null;
+    const abs = Math.abs(val);
+    return Number.isFinite(abs) && abs > 0 ? round2(abs) : null;
   }
   if (typeof val === 'string') {
-    const cleaned = val.replace(/(?:HK\$|HKD|\$|,|\s)/gi, '');
-    const num = Number.parseFloat(cleaned);
+    // Handle formats like "HK$14.50", "-HK$ 14.50", "$120", "1,200.00 HKD"
+    const match = val.replace(/,/g, '').match(/(\d+(?:\.\d{1,2})?)/);
+    if (!match) return null;
+    const num = Number.parseFloat(match[1]);
     return Number.isFinite(num) && num > 0 ? round2(num) : null;
   }
   return null;
+}
+
+function normalizeStructuredPayment(raw: string): PaymentMethodId {
+  const t = raw.trim().toLowerCase();
+  if (!t) return 'credit_card';
+  if (/octopus|八達通/.test(t)) return 'octopus';
+  if (/payme/.test(t)) return 'payme';
+  if (/cash|現金/.test(t)) return 'cash';
+  return 'credit_card';
 }
 
 export function parseStructuredTransaction(
@@ -289,10 +373,32 @@ export function parseStructuredTransaction(
   const rawPayment = String(
     input.payment_method ?? input.paymentMethod ?? '信用卡'
   ).trim();
-  const paymentMethod = inferPaymentMethod(rawPayment);
-  const merchantOrNote = String(
-    input.merchant ?? input.note ?? 'Apple Pay 消費'
-  ).trim();
+  const paymentMethod = normalizeStructuredPayment(rawPayment);
+
+  const rawMerchant = String(input.merchant ?? input.note ?? '').trim();
+  const cleanMerchant =
+    rawMerchant && rawMerchant.toLowerCase() !== 'null' && rawMerchant.toLowerCase() !== 'undefined'
+      ? rawMerchant
+      : '';
+  const defaultMerchant =
+    paymentMethod === 'octopus' ? '八達通消費' : 'Apple Pay 消費';
+  const merchantOrNote = cleanMerchant || defaultMerchant;
+
+  if (cleanMerchant && isTopUpOrTransfer(`${cleanMerchant} ${rawPayment}`)) {
+    return {
+      kind: 'transfer_ignored',
+      amountHkd,
+      paymentMethod,
+      category: 'dining',
+      merchantOrNote,
+      personName: null,
+      confidence: 0.95,
+      parserUsed: 'structured',
+      rawText: JSON.stringify(input),
+      explanation: '偵測為錢包增值／內部轉帳，已略過不計入支出。',
+    };
+  }
+
   const requestedCat = input.category?.trim() as CategoryId | undefined;
   const category =
     requestedCat && VALID_CATEGORIES.includes(requestedCat)
@@ -319,7 +425,7 @@ export function parseStructuredTransaction(
     amountHkd,
     paymentMethod,
     category,
-    merchantOrNote: merchantOrNote || 'Apple Pay 消費',
+    merchantOrNote,
     personName: null,
     confidence: 1,
     parserUsed: 'structured',
