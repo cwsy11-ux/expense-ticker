@@ -404,14 +404,56 @@ export default async function handler(
       });
     }
 
+    if (parsed.kind === 'unknown') {
+      console.warn('[webhook/transaction] Unable to parse notification:', {
+        explanation: parsed.explanation,
+        rawTextPreview: parsed.rawText.slice(0, 200),
+      });
+      res.statusCode = 422;
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: parsed.explanation,
+          receivedAt: new Date().toISOString(),
+          parsed,
+          persisted: false,
+          action: 'parse_failed',
+        })
+      );
+      return;
+    }
+
     const storageResult = dryRun
       ? { persisted: false, action: 'dry_run' }
       : await persistToSupabase(parsed);
 
+    const writeFailed =
+      !dryRun &&
+      parsed.kind !== 'transfer_ignored' &&
+      !storageResult.persisted &&
+      (storageResult.action === 'supabase_error' ||
+        storageResult.action === 'parsed_only');
+
+    if (writeFailed) {
+      res.statusCode = storageResult.action === 'supabase_error' ? 502 : 500;
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error:
+            storageResult.detail ||
+            'Transaction was parsed but NOT written to Supabase. Check SUPABASE_URL / SUPABASE_ANON_KEY env vars.',
+          receivedAt: new Date().toISOString(),
+          parsed,
+          ...storageResult,
+        })
+      );
+      return;
+    }
+
     res.statusCode = 200;
     res.end(
       JSON.stringify({
-        ok: parsed.kind !== 'unknown',
+        ok: true,
         receivedAt: new Date().toISOString(),
         parsed,
         ...storageResult,

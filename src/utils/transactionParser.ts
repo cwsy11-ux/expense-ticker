@@ -9,14 +9,42 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+function normalizeEmailText(text: string): string {
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<\/(?:td|th)>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s+/g, '\n')
+    .trim();
+}
+
 function extractAmountHkd(text: string): number | null {
-  // Strip remaining/current balance segments so we don't accidentally extract the balance
+  // Strip remaining/current balance and credit limit segments
   const cleaned = text.replace(
-    /(?:餘額|結餘|可用餘額|balance|available|avail\.?|remaining)\s*(?:is\s+now|為|[:：])?\s*(?:HK\$|HKD|\$)?\s*[\d,]+(?:\.\d{1,2})?/gi,
+    /(?:餘額|結餘|可用餘額|信用額|可用信用額|credit\s*limit|available\s*credit|balance|available|avail\.?|remaining)(?:\s*\/\s*[^\n:：]{1,16})?\s*(?:is\s+now|為|[:：])?\s*(?:HK\$|HKD|港幣|\$)?\s*[\d,]+(?:\.\d{1,2})?/gi,
     ''
   );
+
+  // 1. Prioritize explicitly labeled transaction amounts (common in HSBC bilingual emails)
+  const labeledMatch = cleaned.match(
+    /(?:Transaction\s*Amount|交易金額|簽賬金額|簽帳金額|Amount|金額)(?:\s*\/\s*[^\n:：]{1,16})?\s*[:：]?\s*(?:HK\$|HKD|港幣|\$)?\s*([\d,]+(?:\.\d{1,2})?)/i
+  );
+  if (labeledMatch?.[1]) {
+    const labeledNum = Number.parseFloat(labeledMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(labeledNum) && labeledNum > 0) return round2(labeledNum);
+  }
+
+  // 2. Fall back to explicit currency prefixes
   const match =
-    cleaned.match(/(?:HK\$|HKD)\s*([\d,]+(?:\.\d{1,2})?)/i) ??
+    cleaned.match(/(?:HK\$|HKD|港幣)\s*([\d,]+(?:\.\d{1,2})?)/i) ??
     cleaned.match(/\$\s*([\d,]+(?:\.\d{1,2})?)/);
   if (!match) return null;
   const num = Number.parseFloat(match[1].replace(/,/g, ''));
@@ -135,7 +163,7 @@ function extractNoteOrMerchant(
   text: string,
   paymentMethod: PaymentMethodId = 'credit_card'
 ): string {
-  const stopLookahead = String.raw`(?=\s+(?:via|on|for|at|to|from|in|HK\$|HKD|\$|簽賬|簽帳|付款|交易|餘額)\b|\s*[.,，。!?\n\r(（]|$)`;
+  const stopLookahead = String.raw`(?=\s*(?:簽賬|簽帳|付款|交易|餘額)|\s+(?:via|on|for|at|to|from|in|HK\$|HKD|\$)\b|\s*[.,，。!?\n\r(（]|$)`;
 
   // 1. Explicit recipient in PayMe / transfer notifications
   const recipientMatch =
@@ -158,11 +186,11 @@ function extractNoteOrMerchant(
       )
     );
 
-  // 2. Explicit merchant in card / Octopus alerts
+  // 2. Explicit merchant in card / Octopus alerts (including bilingual HSBC labels)
   const merchantMatch =
     text.match(
       new RegExp(
-        String.raw`(?:商戶|Merchant)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff\s&'._*-]{2,36}?)${stopLookahead}`,
+        String.raw`(?:Merchant(?:\s*Name)?(?:\s*\/\s*商戶(?:名稱)?)?|商戶(?:名稱)?)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff\s&'._*/-]{2,40}?)${stopLookahead}`,
         'i'
       )
     ) ??
@@ -207,7 +235,7 @@ function isOnlineCreditCardEmail(
 }
 
 export function parseTransactionWithRegex(text: string): ParsedWebhookTransaction {
-  const rawText = text.trim();
+  const rawText = normalizeEmailText(text);
   const amountHkd = extractAmountHkd(rawText);
 
   if (!rawText) {
