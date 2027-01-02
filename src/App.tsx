@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Copy, Lock, RefreshCw } from 'lucide-react
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdvanceWidget } from './components/AdvanceWidget';
 import { type AppTab, BottomDock } from './components/BottomDock';
+import { EditExpenseSheet } from './components/EditExpenseSheet';
 import { ExpenseList } from './components/ExpenseList';
 import { PendingConfirmationsCard } from './components/PendingConfirmationsCard';
 import { PinLockScreen } from './components/PinLockScreen';
@@ -61,6 +62,7 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -271,6 +273,12 @@ export function App() {
 
   const handleDeleteExpense = (id: string) => {
     persistExpenses(expenses.filter((e) => e.id !== id));
+  };
+
+  const handleSaveEditedExpense = (updated: Expense) => {
+    const next = expenses.map((e) => (e.id === updated.id ? updated : e));
+    persistExpenses(next);
+    showToast(`已更新支出：${updated.note || '支出紀錄'} ${formatHkd(updated.amountHkd)}`);
   };
 
   const handleConfirmPendingExpense = (id: string) => {
@@ -543,6 +551,7 @@ export function App() {
               <PendingConfirmationsCard
                 items={pendingExpenses}
                 onConfirm={handleConfirmPendingExpense}
+                onEdit={setEditingExpense}
                 onDismiss={handleDeleteExpense}
               />
 
@@ -556,6 +565,7 @@ export function App() {
 
               <ExpenseList
                 expenses={confirmedExpenses}
+                onEditExpense={setEditingExpense}
                 onDeleteExpense={handleDeleteExpense}
                 limit={4}
                 onSeeAll={() => setActiveTab('history')}
@@ -564,6 +574,7 @@ export function App() {
           ) : activeTab === 'history' ? (
             <ExpenseList
               expenses={confirmedExpenses}
+              onEditExpense={setEditingExpense}
               onDeleteExpense={handleDeleteExpense}
               title="所有支出明細"
             />
@@ -600,6 +611,12 @@ export function App() {
           open={quickAddOpen}
           onClose={() => setQuickAddOpen(false)}
           onSubmit={handleQuickAddSubmit}
+        />
+
+        <EditExpenseSheet
+          expense={editingExpense}
+          onClose={() => setEditingExpense(null)}
+          onSave={handleSaveEditedExpense}
         />
       </div>
     </div>

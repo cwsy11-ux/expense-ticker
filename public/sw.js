@@ -1,5 +1,5 @@
-const CACHE_NAME = 'expense-ticker-v2';
-const APP_SHELL = ['/', '/index.html', '/manifest.json?v=2'];
+const CACHE_NAME = 'expense-ticker-v3';
+const APP_SHELL = ['/', '/index.html', '/manifest.json?v=3'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

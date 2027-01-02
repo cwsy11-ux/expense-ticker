@@ -1,4 +1,4 @@
-import { Bot, Trash2 } from 'lucide-react';
+import { Bot, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   getCategoryMeta,
@@ -11,6 +11,7 @@ import { CategoryIcon } from './CategoryIcon';
 
 interface ExpenseListProps {
   expenses: Expense[];
+  onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (id: string) => void;
   title?: string;
   limit?: number;
@@ -19,6 +20,7 @@ interface ExpenseListProps {
 
 export function ExpenseList({
   expenses,
+  onEditExpense,
   onDeleteExpense,
   title = '最近支出紀錄',
   limit,
@@ -125,6 +127,17 @@ export function ExpenseList({
                         -{formatHkd(expense.amountHkd)}
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditExpense(expense);
+                      }}
+                      aria-label="編輯支出"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition hover:bg-emerald-500/10 hover:text-emerald-400"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {

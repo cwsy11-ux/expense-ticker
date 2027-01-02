@@ -52,7 +52,14 @@ function pickField(
 
 async function persistToSupabase(
   parsed: ParsedWebhookTransaction
-): Promise<{ persisted: boolean; action: string; detail?: string }> {
+): Promise<{
+  persisted: boolean;
+  action: string;
+  skipped?: boolean;
+  status?: string;
+  reason?: string;
+  detail?: string;
+}> {
   if (parsed.kind === 'transfer_ignored') {
     return { persisted: false, action: 'transfer_ignored' };
   }
@@ -75,6 +82,55 @@ async function persistToSupabase(
   const nowIso = new Date().toISOString();
 
   if (parsed.kind === 'expense' || parsed.kind === 'pending_expense') {
+    // 1. Check Supabase for existing expense with same amount within ±2 days
+    const nowMs = Date.now();
+    const twoDaysBefore = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const twoDaysAfter = new Date(nowMs + 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    const dupQueryUrl =
+      `${url}/rest/v1/expenses?select=id,note,source,created_at,status` +
+      `&amount_hkd=eq.${encodeURIComponent(String(parsed.amountHkd))}` +
+      `&created_at=gte.${encodeURIComponent(twoDaysBefore)}` +
+      `&created_at=lte.${encodeURIComponent(twoDaysAfter)}` +
+      `&limit=1`;
+
+    const dupRes = await fetch(dupQueryUrl, {
+      headers: makeSupabaseHeaders(key),
+    });
+
+    if (!dupRes.ok) {
+      const errText = await dupRes.text().catch(() => '');
+      console.error('[webhook/transaction] Supabase duplicate check failed:', {
+        status: dupRes.status,
+        errText,
+      });
+      return {
+        persisted: false,
+        action: 'supabase_error',
+        detail: `HTTP ${dupRes.status}: ${errText}`,
+      };
+    }
+
+    const existing = (await dupRes.json()) as Array<Record<string, unknown>>;
+
+    // 2. Skip insert if duplicate exists (still return HTTP 200 so GAS marks it synced)
+    if (existing && existing.length > 0) {
+      console.log('[webhook/transaction] Duplicate within ±2 days detected, skipping insert:', {
+        existing: existing[0],
+        incomingAmountHkd: parsed.amountHkd,
+        incomingNote: parsed.merchantOrNote,
+      });
+      return {
+        persisted: false,
+        action: 'duplicate_skipped',
+        skipped: true,
+        status: 'skipped',
+        reason: 'duplicate_within_2_days',
+        detail: String(existing[0].id ?? ''),
+      };
+    }
+
+    // 3. No duplicate found — insert expense
     const id = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const status =
       parsed.kind === 'pending_expense' ? 'pending_confirmation' : 'confirmed';

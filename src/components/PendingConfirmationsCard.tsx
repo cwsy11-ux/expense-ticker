@@ -1,4 +1,4 @@
-import { Check, Clock3, Trash2 } from 'lucide-react';
+import { Check, Clock3, Pencil, Trash2 } from 'lucide-react';
 import { getCategoryMeta } from '../constants/finance';
 import type { Expense } from '../types/finance';
 import { formatHkd, formatTimeAgoOrDate } from '../utils/formatters';
@@ -7,12 +7,14 @@ import { CategoryIcon } from './CategoryIcon';
 interface PendingConfirmationsCardProps {
   items: Expense[];
   onConfirm: (id: string) => void;
+  onEdit: (expense: Expense) => void;
   onDismiss: (id: string) => void;
 }
 
 export function PendingConfirmationsCard({
   items,
   onConfirm,
+  onEdit,
   onDismiss,
 }: PendingConfirmationsCardProps) {
   if (items.length === 0) return null;
@@ -76,6 +78,14 @@ export function PendingConfirmationsCard({
                   >
                     <Check className="h-3.5 w-3.5 stroke-[2.5]" />
                     確認
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(item)}
+                    aria-label="編輯此筆待確認簽賬"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-emerald-500/15 hover:text-emerald-300 active:scale-95"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
